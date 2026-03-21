@@ -4,3 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+# Terminal raw mode, cursor control, and keyboard input.
+# Raw mode lets us read keypresses instantly (without waiting for Enter)
+# and control exactly what appears on screen.
+crossterm = "0.28"
