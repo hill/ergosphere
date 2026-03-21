@@ -203,6 +203,22 @@ pub fn march_ray(ray_pos: Vec3, ray_dir: Vec3) -> RayResult {
             }
         }
 
+        // --- Early escape ---
+        // If the ray is well beyond the disk (r > 40M) and heading outward
+        // (position · direction > 0), gravitational deflection is negligible.
+        // The acceleration scales as 1/r⁵, so at r = 40 it's ~3×10⁻⁸ —
+        // the ray will travel in a straight line from here.
+        //
+        // This is the single biggest performance optimization: most rays in
+        // the scene are far from the black hole and escape within a few
+        // steps. Without this check, they waste hundreds of steps computing
+        // near-zero deflections.
+        if r > DISK_OUTER_RADIUS + 10.0 && pos.dot(dir) > 0.0 {
+            return RayResult::Escaped {
+                final_direction: dir,
+            };
+        }
+
         // --- Schwarzschild geodesic acceleration ---
         //
         // The exact acceleration for a photon in Schwarzschild spacetime:

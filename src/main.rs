@@ -134,6 +134,25 @@ fn main() -> io::Result<()> {
         // re-drawing would cause.
         stdout.execute(cursor::MoveTo(0, 0))?;
         stdout.write_all(frame.as_bytes())?;
+
+        // HUD: controls and camera state on the last terminal row.
+        //
+        // `\x1b[2m` enables "dim" text — a standard ANSI attribute that
+        // renders text at reduced brightness, keeping the HUD visible but
+        // not distracting from the scene.
+        //
+        // Rust source files are UTF-8, so Unicode characters like arrows
+        // (←→↑↓), Greek letters (θ, φ), and box-drawing (│) can be used
+        // directly in string literals — no special encoding needed.
+        let hud = format!(
+            "\x1b[{};1H\x1b[2m ←→↑↓ orbit  +/- zoom  r reset  q quit  │  θ={:.0}°  φ={:.0}°  d={:.0} \x1b[0m\x1b[K",
+            rows,
+            theta.to_degrees(),
+            phi.to_degrees(),
+            distance,
+        );
+        stdout.write_all(hud.as_bytes())?;
+
         stdout.flush()?;
 
         // --- Input handling ---
@@ -156,18 +175,19 @@ fn main() -> io::Result<()> {
                     KeyCode::Char('q') | KeyCode::Esc => break,
 
                     // Horizontal orbit: arrow keys rotate theta.
-                    // The disk is axially symmetric, so the silhouette
-                    // doesn't change — but the Doppler colors shift
-                    // (approaching/receding sides swap).
-                    KeyCode::Left => theta -= 0.1,
-                    KeyCode::Right => theta += 0.1,
+                    // The disk and its velocity field are both axially
+                    // symmetric, so neither the silhouette nor the Doppler
+                    // colors change. The background starfield rotates,
+                    // revealing gravitational lensing of stars near the shadow.
+                    KeyCode::Left => theta -= 0.15,
+                    KeyCode::Right => theta += 0.15,
 
                     // Vertical orbit: arrow keys adjust phi.
                     // Clamp phi to avoid flipping over the poles, which
                     // would cause the camera to flip upside down (the
                     // cross product with world_up degenerates at the poles).
-                    KeyCode::Up => phi = (phi - 0.05).max(0.1),
-                    KeyCode::Down => phi = (phi + 0.05).min(std::f64::consts::PI - 0.1),
+                    KeyCode::Up => phi = (phi - 0.1).max(0.1),
+                    KeyCode::Down => phi = (phi + 0.1).min(std::f64::consts::PI - 0.1),
 
                     // Distance: +/- zoom in/out.
                     // Minimum distance keeps us outside the disk.

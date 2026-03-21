@@ -98,6 +98,81 @@ fn disk_color(redshift: f64, intensity: f64) -> (u8, u8, u8) {
     (r as u8, g as u8, b as u8)
 }
 
+// ---------------------------------------------------------------------------
+// Starfield background
+//
+// A deterministic pseudo-random starfield gives the background visible
+// structure. This serves two purposes:
+//
+//   1. Makes horizontal camera rotation visible — the disk is axially
+//      symmetric (both its shape and velocity field), so rotating theta
+//      doesn't change the disk's appearance at all. The starfield rotates
+//      with the camera, providing clear visual feedback.
+//
+//   2. Reveals gravitational lensing — stars near the black hole shadow
+//      appear displaced because we use the ray's *final* (lensed) direction,
+//      not its original direction. This creates a visible distortion ring
+//      around the shadow (an Einstein ring).
+//
+// The starfield divides the sky into a grid of cells and uses a seeded
+// PRNG (`SmallRng` from the `rand` crate) to decide which cells contain
+// stars. The `rand` crate is Rust's de facto standard for randomness:
+//
+//   - `SmallRng`: fast, non-cryptographic — good for games/simulations
+//   - `StdRng`: cryptographically secure — good for security-sensitive code
+//   - `thread_rng()`: per-thread, auto-seeded — good for one-off randomness
+//
+// All implement the `Rng` trait, which provides `.gen()`, `.gen_range()`,
+// and other methods. The `SeedableRng` trait lets you create a generator
+// from a fixed seed for reproducible results — essential here since we
+// need the same star pattern every frame.
+// ---------------------------------------------------------------------------
+
+use rand::rngs::SmallRng;
+use rand::{Rng, SeedableRng};
+
+/// Generate a deterministic pseudo-random starfield from a sky direction.
+///
+/// Returns 0.0 for empty sky, or a brightness in [0.3, 1.0] for stars.
+fn starfield_brightness(dir: Vec3) -> f64 {
+    // Convert direction to spherical sky coordinates.
+    // `atan2(z, x)` gives the azimuthal angle, `asin(y)` gives elevation.
+    let sky_theta = dir.z.atan2(dir.x);
+    let sky_phi = dir.y.asin();
+
+    // Divide the sky into cells. Each cell either has a star or doesn't.
+    // A smaller cell_size creates more potential star locations.
+    let cell_size = 0.08;
+    let cx = (sky_theta / cell_size).floor() as i64;
+    let cy = (sky_phi / cell_size).floor() as i64;
+
+    // Combine cell coordinates into a single u64 seed by placing cx in
+    // the upper 32 bits and cy in the lower 32 bits. `seed_from_u64` runs
+    // this through an internal mixer (splitmix64) with excellent avalanche
+    // properties — even adjacent cells produce completely independent RNG
+    // sequences, so stars are uniformly scattered with no visible patches.
+    let seed = ((cx as u64) << 32) | ((cy as u64) & 0xFFFF_FFFF);
+    let mut rng = SmallRng::seed_from_u64(seed);
+
+    // `rng.random::<f64>()` produces a uniform value in [0.0, 1.0).
+    // The turbofish `::<f64>` tells Rust which type to generate —
+    // `random()` is generic over any type that implements the
+    // `Distribution` trait (f64, u32, bool, etc.).
+    //
+    // In rand 0.8 this method was called `gen()`, but Rust 2024 edition
+    // reserved `gen` as a keyword (for future generator syntax), so rand
+    // 0.9 renamed it to `random()`.
+    let h: f64 = rng.random();
+
+    if h > 0.96 {
+        // ~4% of cells contain a star. A second `.random()` call continues
+        // the same RNG sequence, giving an independent brightness value.
+        0.3 + 0.7 * rng.random::<f64>()
+    } else {
+        0.0
+    }
+}
+
 /// Convert a ray result into an ASCII character + optional color.
 fn ray_to_cell(result: &RayResult, original_dir: Vec3, camera_pos: Vec3) -> CellOutput {
     match result {
@@ -127,24 +202,30 @@ fn ray_to_cell(result: &RayResult, original_dir: Vec3, camera_pos: Vec3) -> Cell
         }
 
         RayResult::Escaped { final_direction } => {
-            // How much did the ray's direction change?
-            // The dot product of two unit vectors ranges from -1 to 1:
-            //   1.0  = no bending (same direction)
-            //   0.0  = bent 90°
-            //  -1.0  = completely reversed
-            //
-            // Rays that barely escaped were bent significantly → lower dot product.
-            let deflection = original_dir.dot(*final_direction);
+            // Check for background stars using the lensed direction.
+            // Because the ray was deflected by gravity, the final direction
+            // differs from the original — stars near the shadow appear
+            // shifted from their true positions. This is gravitational
+            // lensing: the same effect that lets astronomers see galaxies
+            // behind massive clusters.
+            let star = starfield_brightness(*final_direction);
 
-            // Invert so MORE deflection = MORE brightness, then square
-            // for a sharper falloff. `clamp` keeps us in the 0.0–1.0 range.
-            let brightness = (1.0 - deflection).clamp(0.0, 1.0);
-            let brightness = brightness * brightness;
+            if star > 0.0 {
+                // Bright stars get '*', dimmer ones get '.'
+                let ch = if star > 0.7 { '*' } else { '.' };
+                CellOutput { ch, color: None }
+            } else {
+                // No star: show gravitational lensing as brightness.
+                // The dot product measures how much the ray was bent.
+                let deflection = original_dir.dot(*final_direction);
+                let brightness = (1.0 - deflection).clamp(0.0, 1.0);
+                let brightness = brightness * brightness;
 
-            let index = (brightness * (ASCII_RAMP.len() - 1) as f64) as usize;
-            CellOutput {
-                ch: ASCII_RAMP[index] as char,
-                color: None,
+                let index = (brightness * (ASCII_RAMP.len() - 1) as f64) as usize;
+                CellOutput {
+                    ch: ASCII_RAMP[index] as char,
+                    color: None,
+                }
             }
         }
     }
@@ -186,19 +267,21 @@ pub fn render_frame(width: usize, height: usize, camera_pos: Vec3) -> String {
 
             match cell.color {
                 Some((r, g, b)) => {
-                    // ANSI truecolor background: \x1b[48;2;R;G;Bm sets the
-                    // cell's background color. Paired with a space character,
-                    // this fills the entire cell with color — making the disk
-                    // clearly visible on any terminal theme. Foreground-only
-                    // coloring (code 38) relies on character shape for
-                    // visibility, which fails for dim colors on dark backgrounds.
-                    //
-                    // `std::fmt::Write::write_fmt` appends formatted text to a
-                    // String in-place, more efficient than `format!()` which
-                    // allocates a new String each time.
+                    // ANSI truecolor: \x1b[38;2;R;G;Bm sets the foreground
+                    // color, \x1b[48;2;R;G;Bm sets the background. Using both
+                    // gives a colored ASCII character on a colored background —
+                    // the character provides brightness texture while the
+                    // background ensures the cell is always visible, even for
+                    // dim colors on dark terminal themes.
                     let _ = std::fmt::Write::write_fmt(
                         &mut output,
-                        format_args!("\x1b[48;2;{};{};{}m ", r, g, b),
+                        format_args!("\x1b[38;2;{};{};{}m\x1b[48;2;{};{};{}m{}",
+                            // Foreground: brightened version of the color for
+                            // the ASCII character to pop against the background.
+                            (r as u16).min(255), (g as u16).min(255), (b as u16).min(255),
+                            // Background: dimmed version fills the cell.
+                            r / 3, g / 3, b / 3,
+                            cell.ch),
                     );
                     prev_was_colored = true;
                 }
@@ -305,7 +388,7 @@ mod tests {
         // so we don't leak color into the user's terminal.
         let camera = Vec3::new(0.0, 20.0, 40.0);
         let frame = render_frame(40, 20, camera);
-        let color_count = frame.matches("\x1b[48;2;").count();
+        let color_count = frame.matches("\x1b[38;2;").count();
         let reset_count = frame.matches("\x1b[0m").count();
         if color_count > 0 {
             assert!(

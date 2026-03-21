@@ -5,6 +5,10 @@ Rust implementation of python [luminet](https://github.com/bgmeulem/Luminet) pac
 
 ![blackhole](./blackhole.jpg)
 
+Black hole rendered to the terminal:
+
+![blackhole-cli](./screenshot_2.png)
+
 
 ### Related Reading and Prior Work
 

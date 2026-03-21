@@ -8,3 +8,9 @@ edition = "2024"
 # Raw mode lets us read keypresses instantly (without waiting for Enter)
 # and control exactly what appears on screen.
 crossterm = "0.28"
+
+# Pseudo-random number generation. `rand` is Rust's de facto standard for
+# randomness — nearly every Rust project that needs random values uses it.
+# It provides both cryptographic (StdRng) and fast non-cryptographic (SmallRng)
+# generators, all behind a common `Rng` trait.
+rand = "0.9"
