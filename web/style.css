@@ -1,0 +1,118 @@
+/* -----------------------------------------------------------------------
+   Ergosphere — browser renderer styles
+
+   Dark theme to match the terminal aesthetic. The canvas uses
+   `image-rendering: pixelated` so low-resolution renders scale up
+   without blurring — each raymarched pixel stays a crisp block.
+   ----------------------------------------------------------------------- */
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    background: #000;
+    color: #ccc;
+    font-family: -apple-system, 'Segoe UI', Helvetica, sans-serif;
+    display: flex;
+    justify-content: center;
+    padding: 2rem;
+}
+
+#container {
+    max-width: 960px;
+    width: 100%;
+    text-align: center;
+}
+
+h1 {
+    font-size: 1.5rem;
+    letter-spacing: 0.3em;
+    text-transform: uppercase;
+    margin-bottom: 0.25rem;
+    color: #ddd;
+}
+
+.subtitle {
+    font-size: 0.85rem;
+    color: #666;
+    margin-bottom: 1rem;
+}
+
+/* Controls bar */
+#controls {
+    margin-bottom: 1rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+}
+
+#controls button {
+    background: #222;
+    color: #ccc;
+    border: 1px solid #444;
+    padding: 0.4rem 1rem;
+    cursor: pointer;
+    font-size: 0.8rem;
+    border-radius: 3px;
+    transition: background 0.15s;
+}
+
+#controls button:hover {
+    background: #333;
+}
+
+#hud {
+    font-family: 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
+    font-size: 0.75rem;
+    color: #666;
+}
+
+/* Canvas: render at low resolution, scale up with crisp pixels.
+   `image-rendering: pixelated` (Chrome/Firefox) and `crisp-edges` (Safari)
+   disable bilinear filtering so each pixel stays a sharp block. */
+canvas {
+    width: 100%;
+    max-width: 960px;
+    aspect-ratio: 16 / 9;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    background: #000;
+    cursor: grab;
+    display: block;
+    margin: 0 auto;
+}
+
+canvas:active {
+    cursor: grabbing;
+}
+
+/* ASCII <pre> element — monospace characters mimicking the terminal.
+   The font-size and line-height are tuned so character cells are roughly
+   square (monospace chars are ~2x taller than wide). */
+#ascii {
+    font-family: 'SF Mono', 'Cascadia Code', 'Consolas', 'Courier New', monospace;
+    font-size: 0.55rem;
+    line-height: 0.7rem;
+    text-align: left;
+    display: inline-block;
+    background: #000;
+    padding: 0.5rem;
+    cursor: grab;
+    white-space: pre;
+    overflow: hidden;
+    margin: 0 auto;
+}
+
+#ascii:active {
+    cursor: grabbing;
+}
+
+.info {
+    font-size: 0.7rem;
+    color: #444;
+    margin-top: 1rem;
+}

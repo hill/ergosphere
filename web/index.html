@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ergosphere — Schwarzschild Black Hole</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="container">
+        <h1>Ergosphere</h1>
+        <p class="subtitle">Schwarzschild black hole with thin accretion disk</p>
+
+        <!-- Controls -->
+        <div id="controls">
+            <button id="toggle-btn" title="Switch between canvas and ASCII rendering">
+                Switch to ASCII
+            </button>
+            <button id="reset-btn" title="Reset camera to default">Reset</button>
+            <span id="hud"></span>
+        </div>
+
+        <!--
+          Canvas rendering (default mode).
+          The internal resolution is low (160x90) for performance — each pixel
+          requires a full geodesic ray march. CSS scales it up to fill the
+          container with `image-rendering: pixelated` for crisp pixels.
+        -->
+        <canvas id="canvas" width="160" height="90"></canvas>
+
+        <!--
+          ASCII rendering (toggled via button).
+          The Rust side generates HTML with <span> elements for colored cells.
+          We set innerHTML on this <pre> each frame.
+        -->
+        <pre id="ascii" style="display: none;"></pre>
+
+        <p class="info">
+            Drag to orbit &bull; Scroll to zoom &bull; Arrow keys &bull;
+            +/- zoom &bull; R reset
+        </p>
+    </div>
+
+    <!--
+      Load the WASM module.
+
+      wasm-bindgen generates `ergosphere.js` which exports an `init()` function
+      and all types annotated with `#[wasm_bindgen]`. The `type="module"`
+      attribute enables ES module `import` syntax.
+
+      `init()` fetches and compiles the `.wasm` binary. After it resolves,
+      we can use `BlackHoleRenderer` as if it were a regular JS class —
+      wasm-bindgen handles all the Rust↔JS type marshalling behind the scenes.
+    -->
+    <script type="module">
+        import init, { BlackHoleRenderer } from './pkg/ergosphere.js';
+
+        async function main() {
+            // Download and compile the WASM module.
+            await init();
+
+            // Create the renderer — this calls BlackHoleRenderer::new() in Rust.
+            const renderer = new BlackHoleRenderer();
+
+            // DOM elements
+            const canvas = document.getElementById('canvas');
+            const ctx = canvas.getContext('2d');
+            const ascii = document.getElementById('ascii');
+            const toggleBtn = document.getElementById('toggle-btn');
+            const resetBtn = document.getElementById('reset-btn');
+            const hud = document.getElementById('hud');
+
+            let mode = 'canvas'; // 'canvas' or 'ascii'
+
+            // -----------------------------------------------------------------
+            // Resolution
+            //
+            // Canvas: 160x90 (16:9) — each pixel gets raymarched with up to
+            //         500 geodesic steps, so lower resolution = faster frames.
+            //         CSS scales this up to the container width.
+            //
+            // ASCII:  80x40 — each "pixel" is a character cell, so this is
+            //         already lower density than canvas.
+            // -----------------------------------------------------------------
+            const CANVAS_WIDTH = 160;
+            const CANVAS_HEIGHT = 90;
+            const ASCII_WIDTH = 80;
+            const ASCII_HEIGHT = 40;
+
+            canvas.width = CANVAS_WIDTH;
+            canvas.height = CANVAS_HEIGHT;
+
+            // Disable image smoothing so scaled-up pixels stay crisp.
+            // (Otherwise the browser would blur them with bilinear filtering.)
+            ctx.imageSmoothingEnabled = false;
+
+            // -----------------------------------------------------------------
+            // Render loop
+            //
+            // `requestAnimationFrame` is the browser's animation API. It calls
+            // our function ~60 times per second, synchronized with the display's
+            // refresh rate. When the tab is hidden, the browser pauses the
+            // callbacks — saving CPU and battery.
+            //
+            // The `timestamp` parameter is milliseconds since the page loaded
+            // (a DOMHighResTimeStamp from `performance.now()`). We pass it to
+            // Rust for auto-rotation timing.
+            // -----------------------------------------------------------------
+            function renderFrame(timestamp) {
+                if (mode === 'canvas') {
+                    // Call Rust: returns a Vec<u8> as Uint8Array (RGBA pixels)
+                    const pixels = renderer.render_to_canvas(
+                        CANVAS_WIDTH, CANVAS_HEIGHT, timestamp
+                    );
+
+                    // Wrap in Uint8ClampedArray (required by ImageData) and
+                    // draw to canvas. putImageData is the fastest way to push
+                    // a pixel buffer to a 2D canvas.
+                    const imageData = new ImageData(
+                        new Uint8ClampedArray(pixels),
+                        CANVAS_WIDTH,
+                        CANVAS_HEIGHT
+                    );
+                    ctx.putImageData(imageData, 0, 0);
+                } else {
+                    // Call Rust: returns an HTML string with colored <span>s
+                    ascii.innerHTML = renderer.render_to_ascii(
+                        ASCII_WIDTH, ASCII_HEIGHT, timestamp
+                    );
+                }
+
+                // Update HUD with camera state.
+                // \u03B8 = theta, \u03C6 = phi, \u00B0 = degree sign
+                hud.textContent =
+                    `\u03B8=${renderer.theta_degrees().toFixed(0)}\u00B0  ` +
+                    `\u03C6=${renderer.phi_degrees().toFixed(0)}\u00B0  ` +
+                    `d=${renderer.distance().toFixed(0)}`;
+
+                requestAnimationFrame(renderFrame);
+            }
+
+            // -----------------------------------------------------------------
+            // Toggle button — switch between Canvas and ASCII modes
+            // -----------------------------------------------------------------
+            toggleBtn.addEventListener('click', () => {
+                if (mode === 'canvas') {
+                    mode = 'ascii';
+                    canvas.style.display = 'none';
+                    ascii.style.display = 'block';
+                    toggleBtn.textContent = 'Switch to Canvas';
+                } else {
+                    mode = 'canvas';
+                    canvas.style.display = 'block';
+                    ascii.style.display = 'none';
+                    toggleBtn.textContent = 'Switch to ASCII';
+                }
+            });
+
+            // Reset button
+            resetBtn.addEventListener('click', () => renderer.reset());
+
+            // -----------------------------------------------------------------
+            // Mouse interaction — drag to orbit
+            //
+            // On mousedown, we start tracking. On mousemove, we compute the
+            // delta and pass it to Rust. On mouseup, we stop.
+            //
+            // `e.preventDefault()` stops the browser from selecting text or
+            // performing other default drag behaviors.
+            // -----------------------------------------------------------------
+            let isDragging = false;
+            let lastX = 0, lastY = 0;
+            const target = document.getElementById('container');
+
+            target.addEventListener('mousedown', (e) => {
+                isDragging = true;
+                lastX = e.clientX;
+                lastY = e.clientY;
+                e.preventDefault();
+            });
+
+            window.addEventListener('mousemove', (e) => {
+                if (!isDragging) return;
+                const dx = e.clientX - lastX;
+                const dy = e.clientY - lastY;
+                renderer.on_mouse_drag(dx, dy, performance.now());
+                lastX = e.clientX;
+                lastY = e.clientY;
+            });
+
+            window.addEventListener('mouseup', () => { isDragging = false; });
+
+            // -----------------------------------------------------------------
+            // Scroll wheel — zoom in/out
+            //
+            // `{ passive: false }` is required to call `preventDefault()` on
+            // wheel events. Without it, the browser may scroll the page.
+            // -----------------------------------------------------------------
+            target.addEventListener('wheel', (e) => {
+                e.preventDefault();
+                renderer.on_scroll(e.deltaY > 0 ? 2 : -2, performance.now());
+            }, { passive: false });
+
+            // -----------------------------------------------------------------
+            // Keyboard — arrow keys, +/-, r
+            //
+            // `on_key()` returns true if the key was recognized, in which case
+            // we prevent the browser's default action (e.g., scrolling the page
+            // with arrow keys).
+            // -----------------------------------------------------------------
+            window.addEventListener('keydown', (e) => {
+                if (renderer.on_key(e.key, performance.now())) {
+                    e.preventDefault();
+                }
+            });
+
+            // Start the render loop!
+            requestAnimationFrame(renderFrame);
+        }
+
+        main().catch(console.error);
+    </script>
+</body>
+</html>

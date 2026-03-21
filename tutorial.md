@@ -417,46 +417,234 @@ use render::render_frame;
 
 ```
 src/
-├── main.rs     — entry point, animation loop, keyboard controls
+├── lib.rs      — library root, module declarations
+├── main.rs     — CLI entry point, animation loop, keyboard controls
+├── wasm.rs     — WASM entry point, BlackHoleRenderer bindings
 ├── vec3.rs     — Vec3 struct, operators, methods
 ├── camera.rs   — ray direction, spherical coordinates
 ├── physics.rs  — Schwarzschild constants, geodesic ray marching
 ├── disk.rs     — accretion disk redshift and flux
-└── render.rs   — ASCII + ANSI color frame rendering
+└── render.rs   — ASCII, ANSI, RGBA, and HTML rendering
 ```
 
 Each module has its own `#[cfg(test)] mod tests { ... }` section — tests live right next to the code they test.
 
 ---
 
+## Part 8: WebAssembly
+
+The same physics runs in the browser — no server needed, no JavaScript physics reimplementation. Rust compiles to WebAssembly (WASM), a binary instruction format that runs at near-native speed in all modern browsers.
+
+### The lib.rs / main.rs split
+
+To support both CLI and WASM, we split the crate into a **library** and a **binary**:
+
+```
+src/
+├── lib.rs      — library root: declares all shared modules
+├── main.rs     — CLI binary: crossterm terminal loop
+├── wasm.rs     — WASM entry point: #[wasm_bindgen] bindings
+├── vec3.rs     — (shared) pure math
+├── camera.rs   — (shared) pure math
+├── physics.rs  — (shared) pure math
+├── disk.rs     — (shared) pure math
+└── render.rs   — (shared) rendering logic + RGBA/HTML output
+```
+
+In Rust, `src/lib.rs` and `src/main.rs` are **separate compilation units**. The library owns the module tree; the binary imports from it:
+
+```rust
+// In main.rs (binary) — imports from the library crate
+use ergosphere::camera::spherical_to_cartesian;
+use ergosphere::render::render_frame;
+```
+
+The `ergosphere::` prefix is the crate name from `Cargo.toml`. Within the library's own modules, you'd use `crate::` instead.
+
+### crate-type: cdylib + rlib
+
+```toml
+[lib]
+crate-type = ["cdylib", "rlib"]
+```
+
+- **`rlib`** — Rust library format. Needed for `cargo test` and for the CLI binary.
+- **`cdylib`** — C-compatible dynamic library. Required for `wasm-bindgen` to produce a `.wasm` file. Without this, `wasm-pack build` would fail.
+
+### Conditional compilation
+
+```toml
+# Only on native (x86_64, aarch64, etc.)
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+crossterm = "0.28"
+
+# Only on WASM
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", ...] }
+```
+
+In Rust code, `#[cfg(target_arch = "wasm32")]` guards WASM-only modules:
+
+```rust
+// In lib.rs — this module is completely ignored on native builds
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
+```
+
+The compiler doesn't just skip the code at runtime — it **doesn't compile it at all**. Zero cost on native builds.
+
+### wasm-bindgen
+
+The `#[wasm_bindgen]` attribute generates JavaScript glue code:
+
+```rust
+#[wasm_bindgen]
+pub struct BlackHoleRenderer {
+    theta: f64,
+    phi: f64,
+    distance: f64,
+}
+
+#[wasm_bindgen]
+impl BlackHoleRenderer {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> BlackHoleRenderer { ... }
+
+    pub fn render_to_canvas(&mut self, width: usize, height: usize, timestamp: f64) -> Vec<u8> {
+        // Returns RGBA pixel buffer
+    }
+}
+```
+
+JavaScript sees this as a regular class:
+
+```javascript
+const renderer = new BlackHoleRenderer();
+const pixels = renderer.render_to_canvas(160, 90, performance.now());
+```
+
+The `Vec<u8>` return type becomes a `Uint8Array` in JavaScript — wasm-bindgen handles the memory copy across the WASM boundary.
+
+### Rendering to Canvas
+
+The RGBA pixel buffer from Rust maps directly to `ImageData`:
+
+```javascript
+const pixels = renderer.render_to_canvas(WIDTH, HEIGHT, timestamp);
+const imageData = new ImageData(
+    new Uint8ClampedArray(pixels),
+    WIDTH, HEIGHT
+);
+ctx.putImageData(imageData, 0, 0);
+```
+
+The canvas renders at low resolution (160x90) for performance — each pixel requires a full geodesic ray march. CSS scales it up with `image-rendering: pixelated` for crisp pixels.
+
+### ASCII mode in the browser
+
+The same rendering pipeline generates HTML instead of ANSI codes:
+
+```rust
+pub fn render_frame_ascii_html(width: usize, height: usize, camera_pos: Vec3) -> String {
+    // Generates <span style="color:rgb(...)">@</span> for disk cells
+    // Plain characters for stars and background
+}
+```
+
+Set as `innerHTML` of a `<pre>` element — the browser equivalent of a terminal.
+
+### The animation loop
+
+Browsers use `requestAnimationFrame` instead of a `loop`:
+
+```javascript
+function renderFrame(timestamp) {
+    const pixels = renderer.render_to_canvas(WIDTH, HEIGHT, timestamp);
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels), WIDTH, HEIGHT), 0, 0);
+    requestAnimationFrame(renderFrame);
+}
+requestAnimationFrame(renderFrame);
+```
+
+`requestAnimationFrame` syncs with the display's refresh rate (~60fps) and pauses when the tab is hidden — saving CPU and battery.
+
+### web-sys feature flags
+
+`web-sys` wraps every Web API, but you only pay for what you use:
+
+```toml
+[target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
+version = "0.3"
+features = [
+    "console",              # console.error() for panic messages
+    "HtmlCanvasElement",    # <canvas> element
+    "CanvasRenderingContext2d",  # 2D drawing context
+    "ImageData",            # pixel buffer → canvas
+]
+```
+
+Each feature adds ~0 bytes if unused (dead code elimination) but enables the corresponding Rust bindings.
+
+### The getrandom problem
+
+The `rand` crate's default features include `os_rng`, which pulls in `getrandom` — a crate that provides OS-level entropy (e.g., `/dev/urandom` on Linux). This doesn't exist on `wasm32-unknown-unknown`.
+
+Since we only use `SmallRng` (a deterministic PRNG seeded from a fixed value), we disable default features:
+
+```toml
+rand = { version = "0.9", default-features = false, features = ["small_rng", "alloc"] }
+```
+
+This is a common pattern: WASM compatibility often means auditing your dependency tree for OS-specific assumptions.
+
+---
+
 ## Running the project
 
 ```bash
-# Run tests (41 tests across all modules)
+# Run tests (45 tests across all modules)
 cargo test
 
-# Launch the interactive renderer
+# Launch the interactive CLI renderer
 cargo run --release
+
+# Build for WebAssembly (requires wasm-pack)
+wasm-pack build --target web --out-dir web/pkg
+
+# Serve the web version locally
+python3 -m http.server 8000 --directory web
+# Visit http://localhost:8000
 ```
 
-The renderer fills your terminal with a live, interactive Schwarzschild black hole. Use arrow keys to orbit, `+`/`-` to zoom, and `q` to quit.
-
-### Controls
+### CLI controls
 
 | Key | Action |
 |-----|--------|
-| `←` / `→` | Orbit camera horizontally ($\theta \pm 0.1$) |
-| `↑` / `↓` | Orbit camera vertically ($\phi \pm 0.05$) |
+| `←` / `→` | Orbit camera horizontally |
+| `↑` / `↓` | Orbit camera vertically |
 | `+` / `-` | Zoom in/out |
 | `r` | Reset to default view |
 | `q` / `Esc` | Quit |
 
-Note: the accretion disk is axially symmetric, so horizontal orbiting changes the Doppler coloring (approaching/receding sides swap) rather than the silhouette shape.
+Note: the accretion disk is axially symmetric, so horizontal orbiting changes the Doppler coloring (approaching/receding sides swap) rather than the silhouette shape. The starfield rotates to provide visual feedback.
+
+### Browser controls
+
+| Input | Action |
+|-------|--------|
+| Mouse drag | Orbit camera |
+| Scroll wheel | Zoom in/out |
+| Arrow keys | Orbit camera |
+| `+` / `-` | Zoom in/out |
+| `r` | Reset to default view |
+
+The scene auto-rotates by default. User input pauses auto-rotation for 3 seconds, then it resumes.
 
 ---
 
 ## What's next
 
-- **Starfield background** — procedural noise for escaped rays
-- **WASM build** — compile to WebAssembly for blog embedding
-- **Performance** — `rayon` for parallel row rendering
+- **Performance** — `rayon` for parallel row rendering (CLI), web workers for WASM
+- **Higher-order images** — photons that orbit the black hole before hitting the disk
+- **Kerr black hole** — add spin parameter for frame-dragging effects

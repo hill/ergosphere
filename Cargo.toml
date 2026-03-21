@@ -3,14 +3,89 @@ name = "ergosphere"
 version = "0.1.0"
 edition = "2024"
 
-[dependencies]
-# Terminal raw mode, cursor control, and keyboard input.
-# Raw mode lets us read keypresses instantly (without waiting for Enter)
-# and control exactly what appears on screen.
-crossterm = "0.28"
+# ---------------------------------------------------------------------------
+# Library + Binary
+#
+# A Rust package can have both a library (`src/lib.rs`) and a binary
+# (`src/main.rs`). The library contains all shared logic — physics,
+# rendering, WASM bindings — and the binary is just the CLI entry point.
+#
+# `crate-type` controls what Cargo produces:
+#   - "rlib" — Rust library format, needed for `cargo test` and for the
+#     CLI binary to link against. This is the default for libraries.
+#   - "cdylib" — C-compatible dynamic library, required for wasm-bindgen
+#     to produce a `.wasm` file that JavaScript can load. Without this,
+#     `wasm-pack build` would fail.
+#
+# Both are listed so the project works on native (rlib) and WASM (cdylib).
+# ---------------------------------------------------------------------------
+[lib]
+crate-type = ["cdylib", "rlib"]
 
+[dependencies]
 # Pseudo-random number generation. `rand` is Rust's de facto standard for
 # randomness — nearly every Rust project that needs random values uses it.
 # It provides both cryptographic (StdRng) and fast non-cryptographic (SmallRng)
 # generators, all behind a common `Rng` trait.
-rand = "0.9"
+#
+# SmallRng works on WASM without the `getrandom` crate because it doesn't
+# need OS entropy — it's seeded explicitly with `seed_from_u64()`.
+#
+# We disable default features because `rand`'s defaults include `os_rng`
+# and `thread_rng`, which pull in the `getrandom` crate. `getrandom` needs
+# OS-level entropy sources that don't exist on `wasm32-unknown-unknown` —
+# it fails to compile unless you enable its `wasm_js` feature and configure
+# a custom backend. Since we only use `SmallRng` (a deterministic PRNG
+# seeded from a fixed value), we don't need OS entropy at all.
+#
+# `small_rng` — enables `SmallRng` (uses the Xoshiro256++ algorithm)
+# `alloc`     — needed by some rand internals for Vec/String support
+rand = { version = "0.9", default-features = false, features = ["small_rng", "alloc"] }
+
+# ---------------------------------------------------------------------------
+# Platform-conditional dependencies
+#
+# `[target.'cfg(...)'.dependencies]` lets Cargo include dependencies only
+# when compiling for specific targets. This keeps crossterm out of the WASM
+# build (it uses OS-specific terminal APIs that don't exist in the browser)
+# and keeps wasm-bindgen out of native builds.
+# ---------------------------------------------------------------------------
+
+# Terminal raw mode, cursor control, and keyboard input — CLI only.
+# `cfg(not(target_arch = "wasm32"))` matches x86_64, aarch64, etc.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+crossterm = "0.28"
+
+# --- WASM dependencies (browser only) ---
+#
+# `wasm-bindgen` is the bridge between Rust and JavaScript. It generates
+# glue code that handles type conversions:
+#   - Rust `String` ↔ JS string
+#   - Rust `Vec<u8>` ↔ JS `Uint8Array`
+#   - Rust structs ↔ JS objects (via generated wrapper classes)
+#
+# `web-sys` provides Rust bindings to Web APIs (DOM, Canvas, etc.).
+# Each API must be explicitly enabled via Cargo features to keep the
+# binary size small — unused APIs aren't compiled in.
+#
+# `js-sys` provides bindings to JavaScript built-in objects (Date, Math, etc.).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
+version = "0.3"
+features = [
+    "console",
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "HtmlPreElement",
+    "CanvasRenderingContext2d",
+    "ImageData",
+    "Window",
+    "KeyboardEvent",
+    "MouseEvent",
+    "WheelEvent",
+    "EventTarget",
+]

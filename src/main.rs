@@ -1,41 +1,24 @@
 // ---------------------------------------------------------------------------
-// ergosphere — A terminal-based black hole renderer
+// ergosphere — CLI entry point
 //
-// Renders a Schwarzschild black hole with an accretion disk using proper
-// general-relativistic photon geodesics. The physics comes from Luminet (1979)
-// and Page & Thorne (1974).
+// This binary imports from the ergosphere library crate (`src/lib.rs`).
+// It contains only the terminal-specific code: crossterm raw mode, cursor
+// control, keyboard input, and the animation loop.
 //
-// The code is split into modules:
-//   - vec3:    3D vector type with operator overloading
-//   - camera:  ray direction computation and spherical camera orbit
-//   - physics: Schwarzschild geodesic ray marching
-//   - disk:    accretion disk redshift and flux calculations
-//   - render:  ASCII + ANSI truecolor frame rendering
+// --- Why import from the library? ---
 //
-// Rust's module system works through the `mod` keyword. Each `mod foo;`
-// declaration tells the compiler to look for `src/foo.rs` and include it
-// as a submodule. Items marked `pub` in those files are accessible here
-// via `crate::foo::ItemName` or after a `use` import.
+// In Rust, `src/main.rs` and `src/lib.rs` are separate compilation units.
+// The binary cannot declare modules that belong to the library — instead,
+// it imports them with `use ergosphere::...`. This is what lets us have a
+// WASM entry point (`src/wasm.rs`) that shares all the same physics and
+// rendering code without duplication.
+//
+// The `ergosphere::` prefix is the library crate name from Cargo.toml.
+// Within a library's own modules, you'd use `crate::` instead.
 // ---------------------------------------------------------------------------
 
-// Declare submodules. The compiler looks for:
-//   mod vec3;    → src/vec3.rs
-//   mod camera;  → src/camera.rs
-//   etc.
-//
-// This is Rust's way of organizing code into multiple files. Unlike many
-// languages, files aren't automatically part of the build — you must
-// explicitly declare them with `mod`.
-mod vec3;
-mod camera;
-mod physics;
-mod disk;
-mod render;
-
-// `use` imports bring specific items into scope so we don't have to write
-// the full path every time. `crate::` refers to the root of our project.
-use camera::spherical_to_cartesian;
-use render::render_frame;
+use ergosphere::camera::spherical_to_cartesian;
+use ergosphere::render::render_frame;
 
 // ---------------------------------------------------------------------------
 // Animation loop
@@ -179,23 +162,23 @@ fn main() -> io::Result<()> {
                     // symmetric, so neither the silhouette nor the Doppler
                     // colors change. The background starfield rotates,
                     // revealing gravitational lensing of stars near the shadow.
-                    KeyCode::Left => theta -= 0.15,
-                    KeyCode::Right => theta += 0.15,
+                    KeyCode::Left => theta -= 0.05,
+                    KeyCode::Right => theta += 0.05,
 
                     // Vertical orbit: arrow keys adjust phi.
                     // Clamp phi to avoid flipping over the poles, which
                     // would cause the camera to flip upside down (the
                     // cross product with world_up degenerates at the poles).
-                    KeyCode::Up => phi = (phi - 0.1).max(0.1),
-                    KeyCode::Down => phi = (phi + 0.1).min(std::f64::consts::PI - 0.1),
+                    KeyCode::Up => phi = (phi - 0.05).max(0.1),
+                    KeyCode::Down => phi = (phi + 0.05).min(std::f64::consts::PI - 0.1),
 
                     // Distance: +/- zoom in/out.
                     // Minimum distance keeps us outside the disk.
                     KeyCode::Char('+') | KeyCode::Char('=') => {
-                        distance = (distance - 2.0).max(15.0);
+                        distance = (distance - 1.0).max(5.0);
                     }
                     KeyCode::Char('-') => {
-                        distance = (distance + 2.0).min(200.0);
+                        distance = (distance + 1.0).min(150.0);
                     }
 
                     // Reset to default view

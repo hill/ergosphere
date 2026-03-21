@@ -24,7 +24,11 @@ use crate::camera::ray_direction;
 use crate::physics::{RayResult, march_ray};
 use crate::disk::{redshift_factor, observed_flux};
 
-const ASCII_RAMP: &[u8] = b" .:-=+*#%@";
+// The donut.c-style brightness ramp — a classic in ASCII graphics, made
+// famous by Andy Sloane's spinning donut. Each character has a different
+// visual "density" when rendered in a monospace font, creating the illusion
+// of brightness gradients. More characters = smoother gradients.
+pub const ASCII_RAMP: &[u8] = b" .,-~:;=!*#$@";
 
 /// A rendered cell: an ASCII character plus an optional RGB color.
 ///
@@ -53,7 +57,7 @@ pub struct CellOutput {
 ///   - > 1.0 → redshift (receding side)     → orange/red
 ///
 /// `intensity` is the observed flux, normalized to [0, 1].
-fn disk_color(redshift: f64, intensity: f64) -> (u8, u8, u8) {
+pub fn disk_color(redshift: f64, intensity: f64) -> (u8, u8, u8) {
     // Convert the (1+z) factor to a -1..+1 "Doppler parameter" for blending.
     // (1+z) = 0.6 → d ≈ +1 (strong blueshift)
     // (1+z) = 1.0 → d = 0  (neutral)
@@ -134,7 +138,7 @@ use rand::{Rng, SeedableRng};
 /// Generate a deterministic pseudo-random starfield from a sky direction.
 ///
 /// Returns 0.0 for empty sky, or a brightness in [0.3, 1.0] for stars.
-fn starfield_brightness(dir: Vec3) -> f64 {
+pub fn starfield_brightness(dir: Vec3) -> f64 {
     // Convert direction to spherical sky coordinates.
     // `atan2(z, x)` gives the azimuthal angle, `asin(y)` gives elevation.
     let sky_theta = dir.z.atan2(dir.x);
@@ -173,8 +177,12 @@ fn starfield_brightness(dir: Vec3) -> f64 {
     }
 }
 
-/// Convert a ray result into an ASCII character + optional color.
-fn ray_to_cell(result: &RayResult, original_dir: Vec3, camera_pos: Vec3) -> CellOutput {
+/// Compute the visual output for a single ray result.
+///
+/// This is the core rendering function that maps physics results to visual
+/// data. It's public so that both the ANSI renderer (CLI) and the RGBA/HTML
+/// renderers (WASM) can use the same computation.
+pub fn render_cell(result: &RayResult, original_dir: Vec3, camera_pos: Vec3) -> CellOutput {
     match result {
         RayResult::Absorbed { .. } => CellOutput {
             ch: ' ',
@@ -263,7 +271,7 @@ pub fn render_frame(width: usize, height: usize, camera_pos: Vec3) -> String {
         for col in 0..width {
             let dir = ray_direction(col, row, width, height, camera_pos);
             let result = march_ray(camera_pos, dir);
-            let cell = ray_to_cell(&result, dir, camera_pos);
+            let cell = render_cell(&result, dir, camera_pos);
 
             match cell.color {
                 Some((r, g, b)) => {
@@ -311,6 +319,128 @@ pub fn render_frame(width: usize, height: usize, camera_pos: Vec3) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// RGBA pixel buffer rendering (for HTML Canvas / WASM)
+//
+// Instead of ASCII characters with ANSI escape codes, this produces a flat
+// array of RGBA bytes — one (R, G, B, A) quadruplet per pixel. JavaScript
+// can pass this directly to `CanvasRenderingContext2d.putImageData()`.
+//
+// The mapping from CellOutput to RGBA:
+//   - Disk hit with color  → use the RGB color at full alpha
+//   - Absorbed (black hole) → pure black (0, 0, 0, 255)
+//   - Escaped (star or lensing) → grayscale based on ASCII ramp position
+//
+// The `pub` visibility lets `wasm.rs` call this function. On native builds
+// it's unused, but the compiler optimizes away unreachable code.
+// ---------------------------------------------------------------------------
+
+/// Render a frame as an RGBA pixel buffer for HTML Canvas.
+///
+/// Returns a `Vec<u8>` of length `width * height * 4`, where each pixel
+/// is 4 bytes: [R, G, B, A]. Pixels are in row-major order, top-to-bottom,
+/// left-to-right — matching the layout expected by `ImageData`.
+pub fn render_frame_rgba(width: usize, height: usize, camera_pos: Vec3) -> Vec<u8> {
+    let mut pixels = vec![0u8; width * height * 4];
+
+    for row in 0..height {
+        for col in 0..width {
+            let dir = ray_direction(col, row, width, height, camera_pos);
+            let result = march_ray(camera_pos, dir);
+            let cell = render_cell(&result, dir, camera_pos);
+
+            let idx = (row * width + col) * 4;
+
+            match cell.color {
+                Some((r, g, b)) => {
+                    pixels[idx]     = r;
+                    pixels[idx + 1] = g;
+                    pixels[idx + 2] = b;
+                    pixels[idx + 3] = 255;
+                }
+                None => {
+                    // Non-disk pixel: convert ASCII ramp position to grayscale.
+                    let brightness = match ASCII_RAMP.iter().position(|&c| c == cell.ch as u8) {
+                        Some(pos) => ((pos as f64 / (ASCII_RAMP.len() - 1) as f64) * 255.0) as u8,
+                        None => if cell.ch == '*' { 200 } else if cell.ch == '.' { 100 } else { 0 },
+                    };
+                    pixels[idx]     = brightness;
+                    pixels[idx + 1] = brightness;
+                    pixels[idx + 2] = brightness;
+                    pixels[idx + 3] = 255;
+                }
+            }
+        }
+    }
+
+    pixels
+}
+
+// ---------------------------------------------------------------------------
+// HTML rendering (for ASCII mode in the browser)
+//
+// The browser equivalent of our ANSI renderer: instead of escape codes,
+// we generate HTML `<span>` elements with inline CSS `color` and
+// `background` properties. The output is meant to be set as the
+// `innerHTML` of a `<pre>` element.
+//
+// Non-breaking spaces (`\u{00A0}`) replace regular spaces because HTML
+// collapses consecutive whitespace — `<pre>` handles this for the outer
+// element, but spaces inside spans can still collapse in some browsers.
+// ---------------------------------------------------------------------------
+
+/// Render a frame as HTML with colored `<span>` elements.
+///
+/// Returns an HTML fragment suitable for inserting into a `<pre>` element.
+/// Disk pixels get colored spans; non-disk pixels are plain characters.
+pub fn render_frame_ascii_html(width: usize, height: usize, camera_pos: Vec3) -> String {
+    let mut html = String::with_capacity(width * height * 40);
+
+    for row in 0..height {
+        for col in 0..width {
+            let dir = ray_direction(col, row, width, height, camera_pos);
+            let result = march_ray(camera_pos, dir);
+            let cell = render_cell(&result, dir, camera_pos);
+
+            match cell.color {
+                Some((r, g, b)) => {
+                    // Disk cell: colored span with foreground and background,
+                    // matching the terminal's layered appearance.
+                    let _ = std::fmt::Write::write_fmt(
+                        &mut html,
+                        format_args!(
+                            "<span style=\"color:rgb({},{},{});background:rgb({},{},{})\">",
+                            r, g, b,
+                            r / 3, g / 3, b / 3,
+                        ),
+                    );
+                    // HTML-escape characters that conflict with tag syntax.
+                    match cell.ch {
+                        '<' => html.push_str("&lt;"),
+                        '>' => html.push_str("&gt;"),
+                        '&' => html.push_str("&amp;"),
+                        c   => html.push(c),
+                    }
+                    html.push_str("</span>");
+                }
+                None => {
+                    // Non-disk cell: plain character, no styling.
+                    match cell.ch {
+                        ' ' => html.push('\u{00A0}'),  // non-breaking space
+                        '<' => html.push_str("&lt;"),
+                        '>' => html.push_str("&gt;"),
+                        '&' => html.push_str("&amp;"),
+                        c   => html.push(c),
+                    }
+                }
+            }
+        }
+        html.push('\n');
+    }
+
+    html
+}
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -322,7 +452,7 @@ mod tests {
     fn test_absorbed_ray_is_space() {
         let camera = Vec3::new(0.0, 0.0, 50.0);
         let result = RayResult::Absorbed { step: 10 };
-        let cell = ray_to_cell(&result, Vec3::new(0.0, 0.0, -1.0), camera);
+        let cell = render_cell(&result, Vec3::new(0.0, 0.0, -1.0), camera);
         assert_eq!(cell.ch, ' ');
         assert!(cell.color.is_none());
     }
@@ -335,7 +465,7 @@ mod tests {
         let result = RayResult::Escaped {
             final_direction: dir,
         };
-        let cell = ray_to_cell(&result, dir, camera);
+        let cell = render_cell(&result, dir, camera);
         assert!(" .:".contains(cell.ch), "Undeflected ray should be dim, got '{}'", cell.ch);
         assert!(cell.color.is_none(), "Escaped rays shouldn't have color");
     }
@@ -348,7 +478,7 @@ mod tests {
             hit_pos: Vec3::new(10.0, 0.0, 0.0),
             disk_radius: 10.0,
         };
-        let cell = ray_to_cell(&result, Vec3::new(0.0, 0.0, -1.0), camera);
+        let cell = render_cell(&result, Vec3::new(0.0, 0.0, -1.0), camera);
         assert!(cell.color.is_some(), "Disk hit should produce a color");
     }
 
@@ -396,5 +526,55 @@ mod tests {
                 "Frame has {} color codes but no resets", color_count
             );
         }
+    }
+
+    // --- RGBA rendering ---
+
+    #[test]
+    fn test_render_frame_rgba_correct_length() {
+        // The RGBA buffer should be exactly width * height * 4 bytes.
+        let camera = Vec3::new(0.0, 20.0, 40.0);
+        let pixels = render_frame_rgba(10, 5, camera);
+        assert_eq!(
+            pixels.len(),
+            10 * 5 * 4,
+            "RGBA buffer should be width * height * 4 bytes"
+        );
+    }
+
+    #[test]
+    fn test_render_frame_rgba_has_opaque_alpha() {
+        // Every pixel's alpha channel should be 255 (fully opaque).
+        let camera = Vec3::new(0.0, 20.0, 40.0);
+        let pixels = render_frame_rgba(10, 5, camera);
+        for i in (3..pixels.len()).step_by(4) {
+            assert_eq!(pixels[i], 255, "All pixels should have full alpha");
+        }
+    }
+
+    // --- HTML rendering ---
+
+    #[test]
+    fn test_render_frame_ascii_html_has_spans() {
+        // The HTML output should contain `<span` elements for disk pixels.
+        let camera = Vec3::new(0.0, 20.0, 40.0);
+        let html = render_frame_ascii_html(40, 20, camera);
+        assert!(
+            html.contains("<span"),
+            "HTML output should contain span elements for disk"
+        );
+    }
+
+    #[test]
+    fn test_render_frame_ascii_html_has_newlines() {
+        // Each row should end with a newline.
+        let camera = Vec3::new(0.0, 20.0, 40.0);
+        let html = render_frame_ascii_html(10, 5, camera);
+        let newline_count = html.matches('\n').count();
+        assert_eq!(
+            newline_count, 5,
+            "Should have one newline per row, got {}",
+            newline_count
+        );
     }
 }
