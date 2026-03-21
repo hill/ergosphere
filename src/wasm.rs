@@ -9,7 +9,6 @@
 // handles type conversions between Rust and JS:
 //
 //   - Rust `String` ↔ JS `string` (copied across the WASM boundary)
-//   - Rust `Vec<u8>` ↔ JS `Uint8Array` (copied; use Clamped for ImageData)
 //   - Rust structs ↔ JS objects (via generated wrapper classes)
 //
 // --- How this fits together ---
@@ -18,8 +17,8 @@
 //   1. `import init, { BlackHoleRenderer } from './pkg/ergosphere.js'`
 //   2. `await init()` — downloads and compiles the .wasm binary
 //   3. `const renderer = new BlackHoleRenderer()` — calls our constructor
-//   4. Each frame: `renderer.render_to_canvas(width, height, timestamp)`
-//      returns an RGBA pixel buffer for `putImageData()`
+//   4. Each frame: `renderer.render_to_ascii(width, height, timestamp)`
+//      returns an HTML string for the `<pre>` element
 //
 // The `web-sys` crate provides Rust bindings to Web APIs. Each API must
 // be explicitly enabled in Cargo.toml features to keep binary size small.
@@ -28,7 +27,7 @@
 use wasm_bindgen::prelude::*;
 
 use crate::camera::spherical_to_cartesian;
-use crate::render::{render_frame_rgba, render_frame_ascii_html};
+use crate::render::render_frame_ascii_html;
 
 // ---------------------------------------------------------------------------
 // `#[wasm_bindgen(start)]` marks a function that runs automatically when
@@ -55,8 +54,8 @@ pub fn wasm_main() {
 // BlackHoleRenderer — the main WASM-exposed type
 //
 // JavaScript creates an instance with `new BlackHoleRenderer()` and calls
-// `render_to_canvas()` or `render_to_ascii()` each frame. The struct holds
-// the camera state (theta, phi, distance) and auto-rotation logic.
+// `render_to_ascii()` each frame. The struct holds the camera state
+// (theta, phi, distance) and auto-rotation logic.
 //
 // --- Why a struct instead of free functions? ---
 //
@@ -65,7 +64,7 @@ pub fn wasm_main() {
 // generates a JS class wrapper, so the API feels natural:
 //
 //   const renderer = new BlackHoleRenderer();
-//   renderer.render_to_canvas(800, 600, performance.now());
+//   renderer.render_to_ascii(80, 40, performance.now());
 //   renderer.on_mouse_drag(10, -5, performance.now());
 //
 // The `#[wasm_bindgen]` on the struct makes it visible to JS. On the
@@ -109,28 +108,14 @@ impl BlackHoleRenderer {
         }
     }
 
-    /// Advance auto-rotation and render to an RGBA pixel buffer.
-    ///
-    /// `timestamp` comes from `requestAnimationFrame` or `performance.now()`
-    /// — milliseconds since the page loaded.
-    ///
-    /// Returns the pixel data as a `Vec<u8>` which wasm-bindgen converts
-    /// to a JS `Uint8Array`. The JS side wraps this in `Uint8ClampedArray`
-    /// and passes it to `new ImageData(...)` for canvas rendering.
-    pub fn render_to_canvas(&mut self, width: usize, height: usize, timestamp: f64) -> Vec<u8> {
-        self.tick_auto_rotate(timestamp);
-        let camera_pos = spherical_to_cartesian(self.theta, self.phi, self.distance);
-        render_frame_rgba(width, height, camera_pos)
-    }
-
-    /// Render to ASCII HTML (for the `<pre>` element toggle).
+    /// Render to ASCII HTML (for the `<pre>` element).
     ///
     /// Returns an HTML string with `<span>` elements for colored disk
     /// cells. The JS side sets `pre.innerHTML = renderer.render_to_ascii(...)`.
     pub fn render_to_ascii(&mut self, width: usize, height: usize, timestamp: f64) -> String {
         self.tick_auto_rotate(timestamp);
         let camera_pos = spherical_to_cartesian(self.theta, self.phi, self.distance);
-        render_frame_ascii_html(width, height, camera_pos)
+        render_frame_ascii_html(width, height, camera_pos, timestamp / 1000.0)
     }
 
     // -----------------------------------------------------------------------

@@ -1,9 +1,8 @@
 /* -----------------------------------------------------------------------
    Ergosphere — browser renderer styles
 
-   Dark theme to match the terminal aesthetic. The canvas uses
-   `image-rendering: pixelated` so low-resolution renders scale up
-   without blurring — each raymarched pixel stays a crisp block.
+   Dark theme to match the terminal aesthetic. The ASCII renderer uses
+   monospace characters with inline colors, displayed in a <pre> element.
    ----------------------------------------------------------------------- */
 
 * {
@@ -69,25 +68,6 @@ h1 {
     font-family: 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
     font-size: 0.75rem;
     color: #666;
-}
-
-/* Canvas: render at low resolution, scale up with crisp pixels.
-   `image-rendering: pixelated` (Chrome/Firefox) and `crisp-edges` (Safari)
-   disable bilinear filtering so each pixel stays a sharp block. */
-canvas {
-    width: 100%;
-    max-width: 960px;
-    aspect-ratio: 16 / 9;
-    image-rendering: pixelated;
-    image-rendering: crisp-edges;
-    background: #000;
-    cursor: grab;
-    display: block;
-    margin: 0 auto;
-}
-
-canvas:active {
-    cursor: grabbing;
 }
 
 /* ASCII <pre> element — monospace characters mimicking the terminal.
